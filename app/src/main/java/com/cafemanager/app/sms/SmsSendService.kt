@@ -40,6 +40,9 @@ class SmsSendService : Service() {
 
     companion object {
         val running = MutableStateFlow(false)
+        /** دقیقه‌های باقی‌مانده تا دسته‌ی بعدی (۰ یعنی در حال مکث نیست) */
+        val waitMinutes = MutableStateFlow(0)
+        const val BATCH_SIZE = 20
         const val ACTION_STOP = "com.cafemanager.app.SMS_STOP"
         private const val ACTION_SENT = "com.cafemanager.app.SMS_SENT"
         private const val CHANNEL = "sms_send"
@@ -98,7 +101,7 @@ class SmsSendService : Service() {
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cafemanager:sms").apply {
-                acquire(3L * 60 * 60 * 1000)
+                acquire(12L * 60 * 60 * 1000)
             }
         }
         if (job?.isActive != true) {
@@ -115,7 +118,10 @@ class SmsSendService : Service() {
 
     private suspend fun runQueue() {
         val dao = AppDatabase.get(applicationContext).smsOutbox()
-        val sec = getSharedPreferences("sms_prefs", Context.MODE_PRIVATE).getInt("delaySec", 5).coerceIn(2, 120)
+        val prefs = getSharedPreferences("sms_prefs", Context.MODE_PRIVATE)
+        val sec = prefs.getInt("delaySec", 5).coerceIn(2, 120)
+        val pauseMin = prefs.getInt("batchPauseMin", 10).coerceIn(1, 120)
+        var inBatch = 0
         var batch = -1L
         var total = 0
         var sentCount = 0
@@ -140,7 +146,17 @@ class SmsSendService : Service() {
             }
             val done = dao.processed(batch)
             postNotif(NOTIF_ID, notif("ارسال شد: $done از $total"))
+            inBatch++
             delay(sec * 1000L)
+            if (inBatch >= BATCH_SIZE && dao.nextPending() != null) {
+                inBatch = 0
+                for (m in pauseMin downTo 1) {
+                    waitMinutes.value = m
+                    postNotif(NOTIF_ID, notif("استراحت بین دسته‌ها: $m دقیقه تا دسته‌ی بعد ($done از $total)"))
+                    delay(60_000L)
+                }
+                waitMinutes.value = 0
+            }
         }
 
         // کمی صبر تا نتیجه آخرین پیامک‌ها از سیستم برسد
@@ -226,6 +242,7 @@ class SmsSendService : Service() {
 
     override fun onDestroy() {
         running.value = false
+        waitMinutes.value = 0
         job?.cancel()
         if (receiverRegistered) {
             try { unregisterReceiver(receiver) } catch (e: Exception) { }
