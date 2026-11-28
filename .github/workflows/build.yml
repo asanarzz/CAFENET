@@ -45,11 +45,15 @@ jobs:
         run: |
           if [ -n "$KS" ]; then echo "$KS" | base64 -d > app/debug.keystore; fi
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      # نسخه‌ی Release (بدون حالت دیباگ) خیلی سریع‌تر از Debug اجرا می‌شود
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk "CAFEMANAGER.$APP_VERSION.apk"
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          echo "Built: $APK"
+          cp "$APK" "CAFEMANAGER.$APP_VERSION.apk"
 
       - uses: actions/upload-artifact@v4
         with:
