@@ -42,12 +42,26 @@ class SmsSendService : Service() {
         val running = MutableStateFlow(false)
         /** دقیقه‌های باقی‌مانده تا دسته‌ی بعدی (۰ یعنی در حال مکث نیست) */
         val waitMinutes = MutableStateFlow(0)
+        /** زمان (میلی‌ثانیه) شروع دسته‌ی بعدی؛ ۰ یعنی در مکث نیست */
+        val nextBatchAt = MutableStateFlow(0L)
         const val BATCH_SIZE = 20
         const val ACTION_STOP = "com.cafemanager.app.SMS_STOP"
         private const val ACTION_SENT = "com.cafemanager.app.SMS_SENT"
         private const val CHANNEL = "sms_send"
         private const val NOTIF_ID = 4711
         private const val DONE_ID = 4712
+
+        fun reasonFor(code: Int): String = when (code) {
+            SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "خطای عمومی (اعتبار، آنتن یا محدودیت اپراتور)"
+            SmsManager.RESULT_ERROR_RADIO_OFF -> "رادیو خاموش است (حالت پرواز؟)"
+            SmsManager.RESULT_ERROR_NULL_PDU -> "متن یا شماره نامعتبر است"
+            SmsManager.RESULT_ERROR_NO_SERVICE -> "گوشی آنتن نداشت"
+            SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "سقف ارسال پیامک پر شده (محدودیت سیستم یا اپراتور)"
+            SmsManager.RESULT_ERROR_FDN_CHECK_FAILURE -> "شماره در لیست مجاز سیم‌کارت نیست"
+            SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+            SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "ارسال به این شماره مجاز نیست"
+            else -> "خطای نامشخص (کد $code)"
+        }
 
         fun start(ctx: Context) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, SmsSendService::class.java))
@@ -63,19 +77,26 @@ class SmsSendService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var receiverRegistered = false
 
-    // شناسه ردیف -> [تعداد بخش‌های منتظر نتیجه، ۱ اگر بخشی شکست خورده]
+    // شناسه ردیف -> [تعداد بخش‌های منتظر نتیجه، ۱ اگر بخشی شکست خورده، کد خطا]
     private val waiting = ConcurrentHashMap<Long, IntArray>()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra("id", -1L)
             val st = waiting[id] ?: return
-            if (resultCode != Activity.RESULT_OK) st[1] = 1
+            if (resultCode != Activity.RESULT_OK) {
+                st[1] = 1
+                if (st[2] == 0) st[2] = resultCode
+            }
             st[0] = st[0] - 1
             if (st[0] <= 0) {
                 waiting.remove(id)
-                val status = if (st[1] == 1) SmsStatus.FAILED else SmsStatus.SENT
-                scope.launch { AppDatabase.get(applicationContext).smsOutbox().setStatus(id, status) }
+                val failed = st[1] == 1
+                val code = st[2]
+                scope.launch {
+                    val dao = AppDatabase.get(applicationContext).smsOutbox()
+                    if (failed) dao.markFailed(id, reasonFor(code)) else dao.setStatus(id, SmsStatus.SENT)
+                }
             }
         }
     }
@@ -133,16 +154,18 @@ class SmsSendService : Service() {
                 batch = item.batchId
                 total = dao.total(batch)
             }
-            dao.setStatus(item.id, SmsStatus.SUBMITTED)
-            val ok = try {
+            dao.markSubmitted(item.id, System.currentTimeMillis())
+            val err: String? = try {
                 sendOne(item)
+            } catch (e: SecurityException) {
+                "اجازه‌ی ارسال پیامک داده نشده"
             } catch (e: Exception) {
-                false
+                "خطا در ارسال: ${e.javaClass.simpleName}"
             }
-            if (ok) sentCount++ else {
+            if (err == null) sentCount++ else {
                 failCount++
                 waiting.remove(item.id)
-                dao.setStatus(item.id, SmsStatus.FAILED)
+                dao.markFailed(item.id, err)
             }
             val done = dao.processed(batch)
             postNotif(NOTIF_ID, notif("ارسال شد: $done از $total"))
@@ -150,12 +173,14 @@ class SmsSendService : Service() {
             delay(sec * 1000L)
             if (inBatch >= BATCH_SIZE && dao.nextPending() != null) {
                 inBatch = 0
+                nextBatchAt.value = System.currentTimeMillis() + pauseMin * 60_000L
                 for (m in pauseMin downTo 1) {
                     waitMinutes.value = m
                     postNotif(NOTIF_ID, notif("استراحت بین دسته‌ها: $m دقیقه تا دسته‌ی بعد ($done از $total)"))
                     delay(60_000L)
                 }
                 waitMinutes.value = 0
+                nextBatchAt.value = 0L
             }
         }
 
@@ -166,9 +191,10 @@ class SmsSendService : Service() {
         }
     }
 
-    private fun sendOne(item: SmsOutbox): Boolean {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return false
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return false
+    /** null یعنی با موفقیت به سیستم پیامک سپرده شد؛ در غیر این صورت علت خطا */
+    private fun sendOne(item: SmsOutbox): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return "اجازه‌ی ارسال پیامک داده نشده"
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return "این دستگاه سیم‌کارت/پیامک ندارد"
 
         val sm: SmsManager = if (Build.VERSION.SDK_INT >= 31) {
             getSystemService(SmsManager::class.java)
@@ -176,7 +202,7 @@ class SmsSendService : Service() {
             @Suppress("DEPRECATION") SmsManager.getDefault()
         }
         val parts = sm.divideMessage(item.text)
-        waiting[item.id] = intArrayOf(parts.size, 0)
+        waiting[item.id] = intArrayOf(parts.size, 0, 0)
 
         val sentIntents = ArrayList<PendingIntent>()
         for (i in parts.indices) {
@@ -193,7 +219,7 @@ class SmsSendService : Service() {
         } else {
             sm.sendTextMessage(item.mobile, null, item.text, sentIntents[0], null)
         }
-        return true
+        return null
     }
 
     private fun createChannel() {
@@ -243,6 +269,7 @@ class SmsSendService : Service() {
     override fun onDestroy() {
         running.value = false
         waitMinutes.value = 0
+        nextBatchAt.value = 0L
         job?.cancel()
         if (receiverRegistered) {
             try { unregisterReceiver(receiver) } catch (e: Exception) { }
