@@ -79,9 +79,10 @@ interface ActivityDao {
 @Database(
     entities = [
         Customer::class, ActivityEntry::class, Service::class, Invoice::class,
-        InvoiceItem::class, Txn::class, Debt::class, CashDay::class, CustomerPassword::class
+        InvoiceItem::class, Txn::class, Debt::class, CashDay::class, CustomerPassword::class,
+        SmsContact::class, SmsOutbox::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -93,12 +94,14 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun debts(): DebtDao
     abstract fun cash(): CashDao
     abstract fun passwords(): PasswordDao
+    abstract fun smsContacts(): SmsContactDao
+    abstract fun smsOutbox(): SmsOutboxDao
 
     companion object {
         @Volatile private var inst: AppDatabase? = null
         fun get(ctx: Context): AppDatabase = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "cafe_manager.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration().build().also { inst = it }
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigration().build().also { inst = it }
         }
     }
 }
@@ -116,5 +119,15 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         }
         db.execSQL("CREATE TABLE IF NOT EXISTS `customer_passwords` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customerId` INTEGER NOT NULL, `system` TEXT NOT NULL, `username` TEXT NOT NULL, `password` TEXT NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_customer_passwords_customerId` ON `customer_passwords` (`customerId`)")
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `sms_contacts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `mobile` TEXT NOT NULL)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_sms_contacts_mobile` ON `sms_contacts` (`mobile`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `sms_outbox` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `batchId` INTEGER NOT NULL, `name` TEXT NOT NULL, `mobile` TEXT NOT NULL, `text` TEXT NOT NULL, `status` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_outbox_batchId` ON `sms_outbox` (`batchId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_outbox_status` ON `sms_outbox` (`status`)")
     }
 }
