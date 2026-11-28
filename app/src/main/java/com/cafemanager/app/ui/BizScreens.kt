@@ -37,6 +37,7 @@ fun MoreScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
         "debts" to "مطالبات (بدهی مشتریان)",
         "cash" to "صندوق روزانه",
         "reports" to "گزارش‌ها",
+        "sms" to "پیامک گروهی",
         "settings" to "تنظیمات"
     )
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

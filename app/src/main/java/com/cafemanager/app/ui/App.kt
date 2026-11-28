@@ -86,6 +86,7 @@ fun MainScaffold(vm: AppViewModel) {
             "debts" -> DebtsScreen(biz, back)
             "cash" -> CashScreen(biz, back)
             "reports" -> ReportsScreen(biz, back)
+            "sms" -> SmsScreen(back)
             else -> SubScreen("تنظیمات", back) { pad -> SettingsScreen(vm, biz, Modifier.padding(pad)) }
         }
         return
