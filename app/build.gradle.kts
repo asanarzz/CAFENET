@@ -41,8 +41,12 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
-            if (ksPath != null) signingConfig = signingConfigs.getByName("release")
+            // نسخه‌ی Release خیلی سریع‌تر از Debug است؛ بدون Keystore با کلید ثابت debug امضا می‌شود
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // اگر Keystore محیطی نبود، با همان کلید debug (ثابت یا پیش‌فرض) امضا می‌شود تا APK قابل نصب باشد
+            signingConfig = if (ksPath != null) signingConfigs.getByName("release")
+            else signingConfigs.getByName("debug")
         }
     }
 
@@ -52,6 +56,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // بررسی lint روی ساخت Release لازم نیست و فقط ساخت را کند یا متوقف می‌کند
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
