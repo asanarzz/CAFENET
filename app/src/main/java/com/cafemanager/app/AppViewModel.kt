@@ -11,6 +11,7 @@ import com.cafemanager.app.security.Crypto
 import com.cafemanager.app.security.PinManager
 import com.cafemanager.app.util.normDigits
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
@@ -130,8 +131,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val query = MutableStateFlow("")
     fun setQuery(q: String) { query.value = q.normDigits() }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val customers: StateFlow<List<Customer>> = query
+        .debounce(250)
         .flatMapLatest { db.customers().search(it.trim()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
