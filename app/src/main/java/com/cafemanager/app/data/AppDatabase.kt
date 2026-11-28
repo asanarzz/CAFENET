@@ -82,7 +82,7 @@ interface ActivityDao {
         InvoiceItem::class, Txn::class, Debt::class, CashDay::class, CustomerPassword::class,
         SmsContact::class, SmsOutbox::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -101,7 +101,7 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile private var inst: AppDatabase? = null
         fun get(ctx: Context): AppDatabase = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "cafe_manager.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigration().build().also { inst = it }
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).fallbackToDestructiveMigration().build().also { inst = it }
         }
     }
 }
@@ -129,5 +129,13 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         db.execSQL("CREATE TABLE IF NOT EXISTS `sms_outbox` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `batchId` INTEGER NOT NULL, `name` TEXT NOT NULL, `mobile` TEXT NOT NULL, `text` TEXT NOT NULL, `status` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_outbox_batchId` ON `sms_outbox` (`batchId`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_outbox_status` ON `sms_outbox` (`status`)")
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sms_outbox ADD COLUMN batchNo INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE sms_outbox ADD COLUMN sentAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE sms_outbox ADD COLUMN error TEXT NOT NULL DEFAULT ''")
     }
 }
