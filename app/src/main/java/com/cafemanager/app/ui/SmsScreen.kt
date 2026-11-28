@@ -98,6 +98,8 @@ class SmsViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var delaySec by mutableIntStateOf(prefs.getInt("delaySec", 5))
         private set
+    var pauseMin by mutableIntStateOf(prefs.getInt("batchPauseMin", 10))
+        private set
     var info by mutableStateOf<String?>(null)
     val selected = mutableStateListOf<Rec>()
 
@@ -130,6 +132,11 @@ class SmsViewModel(app: Application) : AndroidViewModel(app) {
     fun updateDelay(s: Int) {
         delaySec = s
         prefs.edit().putInt("delaySec", s).apply()
+    }
+
+    fun updatePause(m: Int) {
+        pauseMin = m
+        prefs.edit().putInt("batchPauseMin", m).apply()
     }
 
     fun add(list: List<Rec>) {
@@ -184,6 +191,7 @@ fun SmsScreen(onBack: () -> Unit) {
     val saved by vm.saved.collectAsState()
     val outbox by vm.outbox.collectAsState()
     val running by SmsSendService.running.collectAsState()
+    val waitMin by SmsSendService.waitMinutes.collectAsState()
     val customers by remember { AppDatabase.get(ctx).customers().search("") }.collectAsState(emptyList())
 
     var dialog by remember { mutableStateOf<String?>(null) }
@@ -308,6 +316,11 @@ fun SmsScreen(onBack: () -> Unit) {
             val delayLabels = delays.map { "${it.fa()} ثانیه" }
             ChipsRow(delayLabels, "${vm.delaySec.fa()} ثانیه") { vm.updateDelay(delays[delayLabels.indexOf(it)]) }
 
+            Text("مکث بعد از هر ${SmsSendService.BATCH_SIZE.fa()} پیامک", style = MaterialTheme.typography.titleSmall)
+            val pauses = listOf(10, 20, 30)
+            val pauseLabels = pauses.map { "${it.fa()} دقیقه" }
+            ChipsRow(pauseLabels, "${vm.pauseMin.fa()} دقیقه") { vm.updatePause(pauses[pauseLabels.indexOf(it)]) }
+
             Button(
                 enabled = vm.selected.isNotEmpty() && vm.text.isNotBlank() && !running,
                 onClick = { dialog = "confirm" },
@@ -329,6 +342,12 @@ fun SmsScreen(onBack: () -> Unit) {
                 HorizontalDivider()
                 Text("آخرین ارسال", style = MaterialTheme.typography.titleSmall)
                 LinearProgressIndicator(progress = { processed.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                if (running && waitMin > 0) {
+                    Text(
+                        "استراحت بین دسته‌ها: ${waitMin.fa()} دقیقه تا دسته‌ی بعد",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 KV("کل گیرندگان", total.fa())
                 KV("ارسال‌شده", cSent.fa())
                 if (cSubmitted > 0) KV("در انتظار تأیید سیستم", cSubmitted.fa())
@@ -360,7 +379,10 @@ fun SmsScreen(onBack: () -> Unit) {
     when (dialog) {
         "confirm" -> {
             val n = vm.selected.size
-            val minutes = (n * vm.delaySec + 59) / 60
+            val batches = (n + SmsSendService.BATCH_SIZE - 1) / SmsSendService.BATCH_SIZE
+            val totalSec = n * vm.delaySec + (batches - 1) * vm.pauseMin * 60
+            val minutes = (totalSec + 59) / 60
+            val timeText = if (minutes >= 60) "${(minutes / 60).fa()} ساعت و ${(minutes % 60).fa()} دقیقه" else "${minutes.fa()} دقیقه"
             AlertDialog(
                 onDismissRequest = { dialog = null },
                 title = { Text("ارسال پیامک گروهی") },
@@ -368,7 +390,8 @@ fun SmsScreen(onBack: () -> Unit) {
                     Text(
                         "این پیام برای ${n.fa()} نفر ارسال می‌شود: جمعاً ${(n * parts).fa()} پیامک " +
                             "(${parts.fa()} پیامک برای هر نفر).\n" +
-                            "زمان تقریبی: ${minutes.fa()} دقیقه.\n\n" +
+                            "ارسال در ${batches.fa()} دسته‌ی ${SmsSendService.BATCH_SIZE.fa()} تایی، با ${vm.pauseMin.fa()} دقیقه مکث بین دسته‌ها.\n" +
+                            "زمان تقریبی: $timeText.\n\n" +
                             "هزینه طبق تعرفه‌ی سیم‌کارت شماست. می‌توانید برنامه را ببندید، ولی گوشی را خاموش نکنید.\n" +
                             "اپراتور ممکن است ارسال زیاد را محدود کند؛ برای تعداد زیاد در چند نوبت بفرستید."
                     )
