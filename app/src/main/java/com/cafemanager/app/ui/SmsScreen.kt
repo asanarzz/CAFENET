@@ -34,8 +34,10 @@ import com.cafemanager.app.data.SmsOutbox
 import com.cafemanager.app.data.SmsStatus
 import com.cafemanager.app.sms.SmsSendService
 import com.cafemanager.app.util.fa
+import com.cafemanager.app.util.formatDateTime
 import com.cafemanager.app.util.normDigits
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -169,7 +171,12 @@ class SmsViewModel(app: Application) : AndroidViewModel(app) {
             dao.cancelPending()
             dao.deleteOlder(System.currentTimeMillis() - 60L * 24 * 3600 * 1000)
             val batch = (dao.lastBatchId() ?: 0L) + 1
-            dao.insertAll(list.map { SmsOutbox(batchId = batch, name = it.name, mobile = it.mobile, text = msg) })
+            dao.insertAll(list.mapIndexed { i, r ->
+                SmsOutbox(
+                    batchId = batch, name = r.name, mobile = r.mobile, text = msg,
+                    batchNo = i / SmsSendService.BATCH_SIZE + 1
+                )
+            })
             selected.clear()
             SmsSendService.start(ctx.applicationContext)
         }
@@ -195,6 +202,7 @@ fun SmsScreen(onBack: () -> Unit) {
     val customers by remember { AppDatabase.get(ctx).customers().search("") }.collectAsState(emptyList())
 
     var dialog by remember { mutableStateOf<String?>(null) }
+    var showReport by remember { mutableStateOf(false) }
     var phoneList by remember { mutableStateOf<List<Rec>?>(null) }
 
     val customerRecs = remember(customers) {
@@ -272,6 +280,11 @@ fun SmsScreen(onBack: () -> Unit) {
             text = { Text(msg) },
             confirmButton = { TextButton(onClick = { vm.info = null }) { Text("باشه") } }
         )
+    }
+
+    if (showReport) {
+        SmsReportScreen(vm, outbox, running, waitMin) { showReport = false }
+        return
     }
 
     SubScreen("پیامک گروهی", onBack) { pad ->
@@ -355,6 +368,7 @@ fun SmsScreen(onBack: () -> Unit) {
                 KV("باقی‌مانده", cPending.fa())
                 if (cCancelled > 0) KV("لغوشده", cCancelled.fa())
 
+                Button(onClick = { showReport = true }, modifier = Modifier.fillMaxWidth()) { Text("گزارش دقیق دسته‌ها") }
                 if (running) {
                     OutlinedButton(onClick = { vm.stop(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("توقف ارسال") }
                 } else {
@@ -578,4 +592,210 @@ private fun ManualAddDialog(onConfirm: (List<Rec>, Boolean) -> Unit, onDismiss: 
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("بستن") } }
     )
+}
+
+// ======================= گزارش دسته‌ها =======================
+
+private fun hm(ms: Long): String =
+    if (ms <= 0) "" else java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(ms)).fa()
+
+@Composable
+private fun SmsReportScreen(
+    vm: SmsViewModel,
+    outbox: List<SmsOutbox>,
+    running: Boolean,
+    waitMin: Int,
+    onBack: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val nextAt by SmsSendService.nextBatchAt.collectAsState()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(running) {
+        while (running) {
+            now = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    var expanded by remember { mutableStateOf(setOf<Int>()) }
+    val batches = remember(outbox) { outbox.groupBy { it.batchNo.coerceAtLeast(1) }.toSortedMap() }
+
+    val sec = vm.delaySec
+    val pauseMs = vm.pauseMin * 60_000L
+    val batchDur = SmsSendService.BATCH_SIZE * sec * 1000L + pauseMs
+
+    // دسته‌ای که الان در حال ارسال است (آخرین دسته‌ای که حداقل یک پیامکش شروع شده)
+    val cur = batches.entries.lastOrNull { e ->
+        e.value.any { it.status != SmsStatus.PENDING && it.status != SmsStatus.CANCELLED }
+    }?.key ?: 0
+    val curRows = batches[cur] ?: emptyList()
+
+    val estStart: (Int) -> Long? = { k ->
+        if (!running) {
+            null
+        } else if (cur == 0) {
+            now + (k - 1) * batchDur
+        } else {
+            val pendingCur = curRows.count { it.status == SmsStatus.PENDING }
+            val base = if (waitMin > 0 && nextAt > 0) nextAt else now + pendingCur * sec * 1000L + pauseMs
+            base + (k - cur - 1) * batchDur
+        }
+    }
+
+    val total = outbox.size
+    val cSent = outbox.count { it.status == SmsStatus.SENT }
+    val cSubmitted = outbox.count { it.status == SmsStatus.SUBMITTED }
+    val cFailed = outbox.count { it.status == SmsStatus.FAILED }
+    val cPending = outbox.count { it.status == SmsStatus.PENDING }
+    val cCancelled = outbox.count { it.status == SmsStatus.CANCELLED }
+    val firstAt = outbox.filter { it.sentAt > 0 }.minOfOrNull { it.sentAt }
+    val lastAt = outbox.filter { it.sentAt > 0 }.maxOfOrNull { it.sentAt }
+    val reasons = outbox.filter { it.status == SmsStatus.FAILED }
+        .groupingBy { it.error.ifBlank { "علت نامشخص" } }.eachCount()
+    val msg = outbox.firstOrNull()?.text ?: ""
+    val parts = if (msg.isEmpty()) 1 else SmsMessage.calculateLength(msg, false)[0]
+    val endEst: Long? = if (!running || cPending == 0 || batches.isEmpty()) {
+        null
+    } else {
+        val lastK = batches.keys.last()
+        val lastRows = batches[lastK] ?: emptyList()
+        val st = if (lastK > cur) estStart(lastK) else now
+        st?.let { it + lastRows.count { r -> r.status == SmsStatus.PENDING } * sec * 1000L }
+    }
+
+    SubScreen("گزارش دسته‌ها", onBack) { pad ->
+        LazyColumn(
+            Modifier.padding(pad),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "summary") {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("خلاصه‌ی آخرین ارسال", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "متن: " + msg.take(80) + if (msg.length > 80) "…" else "",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        KV("تعداد گیرندگان", total.fa())
+                        KV("تعداد دسته‌ها", batches.size.fa())
+                        KV("تعداد پیامک برای هر نفر", parts.fa())
+                        KV("ارسال‌شده", cSent.fa())
+                        if (cSubmitted > 0) KV("در انتظار تأیید سیستم", cSubmitted.fa())
+                        KV("ناموفق", cFailed.fa())
+                        KV("باقی‌مانده", cPending.fa())
+                        if (cCancelled > 0) KV("لغوشده", cCancelled.fa())
+                        if (firstAt != null) KV("اولین ارسال", formatDateTime(firstAt))
+                        if (lastAt != null && cPending == 0) KV("آخرین ارسال", formatDateTime(lastAt))
+                        if (endEst != null) KV("پایان تقریبی", hm(endEst))
+                        KV("فاصله‌ی بین پیامک‌ها", "${sec.fa()} ثانیه")
+                        KV("مکث بین دسته‌ها", "${vm.pauseMin.fa()} دقیقه")
+                        if (running && waitMin > 0) {
+                            Text(
+                                "الان در مکث هستیم: ${waitMin.fa()} دقیقه تا دسته‌ی بعد",
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (reasons.isNotEmpty()) {
+                            Text("علت‌های ناموفق بودن:", style = MaterialTheme.typography.titleSmall)
+                            reasons.forEach { (r, n) ->
+                                Text("• $r: ${n.fa()} مورد", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (running) {
+                            OutlinedButton(onClick = { vm.stop(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("توقف ارسال") }
+                        } else {
+                            if (cPending > 0) {
+                                Button(onClick = { vm.resume(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("ادامه‌ی ارسال (${cPending.fa()} باقی‌مانده)")
+                                }
+                            }
+                            if (cFailed > 0) {
+                                OutlinedButton(onClick = { vm.retryFailed(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("ارسال دوباره‌ی ناموفق‌ها")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for ((k, rows) in batches) {
+                val withTime = rows.filter { it.sentAt > 0 }
+                val startAt = withTime.minOfOrNull { it.sentAt }
+                val endAt = if (rows.none { it.status == SmsStatus.PENDING }) withTime.maxOfOrNull { it.sentAt } else null
+                val est = if (startAt == null) estStart(k) else null
+                item(key = "b$k") {
+                    BatchCard(k, rows, startAt, endAt, est, k in expanded) {
+                        expanded = if (k in expanded) expanded - k else expanded + k
+                    }
+                }
+                if (k in expanded) {
+                    items(rows, key = { it.id }) { r -> ReportRow(r) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchCard(
+    k: Int, rows: List<SmsOutbox>, startAt: Long?, endAt: Long?, est: Long?,
+    open: Boolean, onClick: () -> Unit
+) {
+    val sent = rows.count { it.status == SmsStatus.SENT }
+    val submitted = rows.count { it.status == SmsStatus.SUBMITTED }
+    val failed = rows.count { it.status == SmsStatus.FAILED }
+    val pending = rows.count { it.status == SmsStatus.PENDING }
+    val cancelled = rows.count { it.status == SmsStatus.CANCELLED }
+    val color = when {
+        failed > 0 -> MaterialTheme.colorScheme.error
+        pending == 0 && cancelled == 0 -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val summary = buildList {
+        if (sent > 0) add("ارسال‌شده ${sent.fa()}")
+        if (submitted > 0) add("در انتظار تأیید ${submitted.fa()}")
+        if (failed > 0) add("ناموفق ${failed.fa()}")
+        if (pending > 0) add("باقی‌مانده ${pending.fa()}")
+        if (cancelled > 0) add("لغو ${cancelled.fa()}")
+    }.joinToString(" • ")
+    val timeLine = when {
+        startAt != null && endAt != null -> "شروع ${hm(startAt)} — پایان ${hm(endAt)}"
+        startAt != null -> "شروع ${hm(startAt)} (در حال ارسال)"
+        est != null -> "شروع تقریبی ${hm(est)}"
+        else -> "زمان شروع مشخص نیست (ارسال متوقف است)"
+    }
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("دسته ${k.fa()}", style = MaterialTheme.typography.titleMedium)
+                Text("${rows.size.fa()} نفر")
+            }
+            Text(summary, color = color, style = MaterialTheme.typography.bodyMedium)
+            Text(timeLine, style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (open) "بستن لیست مخاطبین" else "مشاهده‌ی مخاطبین این دسته",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportRow(r: SmsOutbox) {
+    val (text, isErr) = when (r.status) {
+        SmsStatus.SENT -> "ارسال شد ${hm(r.sentAt)}" to false
+        SmsStatus.SUBMITTED -> "به سیستم سپرده شد ${hm(r.sentAt)}؛ نتیجه نامشخص" to false
+        SmsStatus.FAILED -> "ناموفق: ${r.error.ifBlank { "علت نامشخص" }}" to true
+        SmsStatus.CANCELLED -> "لغو شد" to false
+        else -> "در انتظار ارسال" to false
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Text(r.name.ifBlank { "بدون نام" })
+        Text(r.mobile.fa(), style = MaterialTheme.typography.bodySmall)
+        Text(
+            text, style = MaterialTheme.typography.bodySmall,
+            color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        HorizontalDivider(Modifier.padding(top = 6.dp))
+    }
 }

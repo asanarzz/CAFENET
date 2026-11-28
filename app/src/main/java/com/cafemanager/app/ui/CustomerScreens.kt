@@ -52,11 +52,17 @@ fun CustomersScreen(vm: AppViewModel, onOpen: (Long) -> Unit, modifier: Modifier
     val numbers = remember(all) { all.sortedBy { it.id }.mapIndexed { i, c -> c.id to i + 1 }.toMap() }
     val now = System.currentTimeMillis()
     val sorts = listOf("جدیدترین", "قدیمی‌ترین", "الفبا (الف تا ی)", "الفبا (ی تا الف)")
-    val shown = when (sort) {
-        0 -> list.sortedByDescending { it.id }
-        1 -> list.sortedBy { it.id }
-        2 -> list.sortedWith { a, b -> faCollator.compare("${a.lastName} ${a.firstName}", "${b.lastName} ${b.firstName}") }
-        else -> list.sortedWith { a, b -> faCollator.compare("${b.lastName} ${b.firstName}", "${a.lastName} ${a.firstName}") }
+    // مرتب‌سازی فقط وقتی لیست یا نوع مرتب‌سازی عوض شود انجام می‌شود (نه در هر بازترسیم)
+    val shown = remember(list, sort) {
+        when (sort) {
+            0 -> list.sortedByDescending { it.id }
+            1 -> list.sortedBy { it.id }
+            else -> {
+                val keyed = list.map { it to faCollator.getCollationKey("${it.lastName} ${it.firstName}") }
+                val sorted = keyed.sortedBy { it.second }
+                (if (sort == 2) sorted else sorted.reversed()).map { it.first }
+            }
+        }
     }
 
     Column(modifier.padding(horizontal = 16.dp)) {
