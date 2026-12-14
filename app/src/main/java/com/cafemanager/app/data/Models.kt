@@ -135,6 +135,9 @@ interface DebtDao {
     @Query("SELECT * FROM debts WHERE paid < amount ORDER BY createdAt DESC")
     fun open(): Flow<List<Debt>>
 
+    @Query("SELECT * FROM debts WHERE customerId = :cid AND paid < amount ORDER BY createdAt")
+    suspend fun openFor(cid: Long): List<Debt>
+
     /** همهٔ بدهی‌ها (باز و تسویه‌شده) برای محاسبهٔ سابقهٔ بدحسابی. */
     @Query("SELECT * FROM debts")
     fun all(): Flow<List<Debt>>
