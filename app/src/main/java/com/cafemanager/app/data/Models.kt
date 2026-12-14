@@ -86,6 +86,8 @@ interface ServiceDao {
     suspend fun trash(id: Long, t: Long)
 }
 
+data class CustomerService(val customerId: Long, val serviceName: String, val qty: Int)
+
 @Dao
 interface InvoiceDao {
     @Insert suspend fun insert(i: Invoice): Long
@@ -96,6 +98,14 @@ interface InvoiceDao {
 
     @Query("SELECT * FROM invoices WHERE id = :id")
     suspend fun get(id: Long): Invoice?
+
+    /** مجموع خدماتی که برای هر مشتری انجام شده (فقط فاکتورهایی که مشتری ثبت‌شده دارند). */
+    @Query(
+        "SELECT i.customerId AS customerId, it.serviceName AS serviceName, SUM(it.qty) AS qty " +
+            "FROM invoice_items it JOIN invoices i ON it.invoiceId = i.id " +
+            "WHERE i.customerId IS NOT NULL GROUP BY i.customerId, it.serviceName"
+    )
+    fun servicesByCustomer(): Flow<List<CustomerService>>
 
     @Query("SELECT * FROM invoice_items WHERE invoiceId = :id")
     suspend fun items(id: Long): List<InvoiceItem>
@@ -124,6 +134,10 @@ interface DebtDao {
 
     @Query("SELECT * FROM debts WHERE paid < amount ORDER BY createdAt DESC")
     fun open(): Flow<List<Debt>>
+
+    /** همهٔ بدهی‌ها (باز و تسویه‌شده) برای محاسبهٔ سابقهٔ بدحسابی. */
+    @Query("SELECT * FROM debts")
+    fun all(): Flow<List<Debt>>
 
     @Query("UPDATE debts SET paid = paid + :p WHERE id = :id")
     suspend fun addPayment(id: Long, p: Long)
