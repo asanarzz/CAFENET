@@ -51,10 +51,21 @@ fun CustomersScreen(vm: AppViewModel, onOpen: (Long) -> Unit, modifier: Modifier
     val all by remember { AppDatabase.get(ctx).customers().search("") }.collectAsState(emptyList())
     val numbers = remember(all) { all.sortedBy { it.id }.mapIndexed { i, c -> c.id to i + 1 }.toMap() }
     val now = System.currentTimeMillis()
-    val sorts = listOf("جدیدترین", "قدیمی‌ترین", "الفبا (الف تا ی)", "الفبا (ی تا الف)")
+    // بدهی‌های باز و خدمات انجام‌شده برای هر مشتری (برای نمایش وضعیت حساب)
+    val openDebts by remember { AppDatabase.get(ctx).debts().open() }.collectAsState(emptyList())
+    val allDebts by remember { AppDatabase.get(ctx).debts().all() }.collectAsState(emptyList())
+    // بدحساب: بیش از ۲ بار بدهکار شده باشد (حتی اگر همهٔ آن‌ها را صاف کرده باشد)
+    val debtCount = remember(allDebts) { allDebts.filter { it.customerId != null }.groupingBy { it.customerId!! }.eachCount() }
+    val svcRows by remember { AppDatabase.get(ctx).invoices().servicesByCustomer() }.collectAsState(emptyList())
+    val debtsBy = remember(openDebts) { openDebts.filter { it.customerId != null }.groupBy { it.customerId!! } }
+    val servicesBy = remember(svcRows) { svcRows.groupBy { it.customerId } }
+    val sorts = listOf("جدیدترین", "قدیمی‌ترین", "الفبا (الف تا ی)", "الفبا (ی تا الف)", "بدهکاران اول")
     // مرتب‌سازی فقط وقتی لیست یا نوع مرتب‌سازی عوض شود انجام می‌شود (نه در هر بازترسیم)
-    val shown = remember(list, sort) {
+    val shown = remember(list, sort, debtsBy) {
         when (sort) {
+            4 -> list.sortedWith(
+                compareByDescending<Customer> { c -> debtsBy[c.id]?.sumOf { it.amount - it.paid } ?: 0L }.thenByDescending { it.id }
+            )
             0 -> list.sortedByDescending { it.id }
             1 -> list.sortedBy { it.id }
             else -> {
@@ -90,10 +101,18 @@ fun CustomersScreen(vm: AppViewModel, onOpen: (Long) -> Unit, modifier: Modifier
                 items(shown, key = { it.id }) { c ->
                     // مشتری‌ای که کمتر از ۲۴ ساعت از ثبتش گذشته رنگ متفاوت دارد
                     val isNew = now - c.createdAt < 24 * 60 * 60 * 1000L
+                    val myDebts = debtsBy[c.id].orEmpty()
+                    val owed = myDebts.sumOf { it.amount - it.paid }
+                    val hasDebt = owed > 0
+                    val bad = (debtCount[c.id] ?: 0) > 2
                     Card(
                         onClick = { onOpen(c.id) },
-                        colors = if (isNew) CardDefaults.cardColors(containerColor = Color(0xFF2E9E5B).copy(alpha = 0.25f))
-                        else CardDefaults.cardColors(),
+                        colors = when {
+                            bad -> CardDefaults.cardColors(containerColor = Color(0xFFFFD600).copy(alpha = 0.35f))
+                            hasDebt -> CardDefaults.cardColors(containerColor = Color(0xFFD32F2F).copy(alpha = 0.22f))
+                            isNew -> CardDefaults.cardColors(containerColor = Color(0xFF2E9E5B).copy(alpha = 0.25f))
+                            else -> CardDefaults.cardColors()
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -102,8 +121,33 @@ fun CustomersScreen(vm: AppViewModel, onOpen: (Long) -> Unit, modifier: Modifier
                             Column(Modifier.weight(1f)) {
                                 Text("${c.firstName} ${c.lastName}", style = MaterialTheme.typography.titleMedium)
                                 if (c.mobile.isNotBlank()) Text(c.mobile.fa(), style = MaterialTheme.typography.bodyMedium)
+                                if (bad) Text(
+                                    "سابقهٔ بدهی: ${(debtCount[c.id] ?: 0).fa()} بار",
+                                    color = Color(0xFF8A4B00), style = MaterialTheme.typography.bodySmall
+                                )
+                                if (hasDebt) {
+                                    val oldest = myDebts.minOf { it.createdAt }
+                                    val days = ((now - oldest) / (24 * 60 * 60 * 1000L)).toInt()
+                                    Text(
+                                        "بدهکار: ${money(owed)}",
+                                        color = Color(0xFFB71C1C), style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        "${myDebts.size.fa()} بدهی باز • قدیمی‌ترین: " + (if (days <= 0) "امروز" else "${days.fa()} روز پیش"),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    val reasons = myDebts.map { it.reason }.filter { it.isNotBlank() && !it.startsWith("فاکتور") }
+                                    if (reasons.isNotEmpty()) Text("بابت: " + reasons.joinToString("، "), style = MaterialTheme.typography.bodySmall)
+                                    val svc = servicesBy[c.id].orEmpty()
+                                    if (svc.isNotEmpty()) Text(
+                                        "خدمات انجام‌شده: " + svc.joinToString("، ") { "${it.serviceName} ×${it.qty.fa()}" },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
                             }
-                            if (isNew) Text("جدید", style = MaterialTheme.typography.labelMedium)
+                            if (bad) Text("بد حساب", color = Color(0xFF8A4B00), style = MaterialTheme.typography.titleSmall)
+                            else if (hasDebt) Text("بدهکار", color = Color(0xFFB71C1C), style = MaterialTheme.typography.labelMedium)
+                            else if (isNew) Text("جدید", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
