@@ -132,6 +132,8 @@ private fun CheckoutDialog(
     var name by remember { mutableStateOf(customer?.let { "${it.firstName} ${it.lastName}" } ?: "") }
     var discount by remember { mutableStateOf("") }
     var paidText by remember { mutableStateOf("") }
+    val statuses = listOf("پرداخت‌شده", "پرداخت‌نشده", "پرداخت بخشی")
+    var status by remember { mutableStateOf(statuses[0]) }
     var method by remember { mutableStateOf("نقدی") }
     var note by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -139,7 +141,11 @@ private fun CheckoutDialog(
 
     val disc = discount.toMoney().coerceAtMost(subtotal)
     val total = subtotal - disc
-    val paid = if (paidText.isBlank()) total else paidText.toMoney().coerceAtMost(total)
+    val paid = when (status) {
+        statuses[0] -> total
+        statuses[1] -> 0L
+        else -> paidText.toMoney().coerceAtMost(total)
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -154,10 +160,14 @@ private fun CheckoutDialog(
                 KV("جمع خدمات", money(subtotal))
                 MoneyField("تخفیف (تومان)", discount, { discount = it })
                 KV("مبلغ نهایی", money(total))
-                MoneyField("مبلغ پرداخت‌شده (خالی = کل مبلغ)", paidText, { paidText = it })
-                if (paid < total) Text("باقی‌مانده ${money(total - paid)} به‌عنوان بدهی ثبت می‌شود.")
-                Text("روش پرداخت")
-                ChipsRow(paymentMethods, method) { method = it }
+                Text("وضعیت پرداخت")
+                ChipsRow(statuses, status) { status = it }
+                if (status == statuses[2]) MoneyField("مبلغ پرداخت‌شده (تومان)", paidText, { paidText = it })
+                if (paid < total) Text("باقی‌مانده ${money(total - paid)} به‌عنوان بدهی ثبت می‌شود.", color = MaterialTheme.colorScheme.error)
+                if (paid > 0) {
+                    Text("روش پرداخت")
+                    ChipsRow(paymentMethods, method) { method = it }
+                }
                 AppField("توضیح", note, { note = it })
                 err?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
