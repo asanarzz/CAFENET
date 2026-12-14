@@ -11,6 +11,7 @@ import com.cafemanager.app.data.*
 import com.cafemanager.app.ui.money
 import com.cafemanager.app.util.Jalali
 import com.cafemanager.app.util.fa
+import com.cafemanager.app.util.normDigits
 import com.cafemanager.app.util.formatDateTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -163,9 +164,46 @@ class BizViewModel(app: Application) : AndroidViewModel(app) {
         sb.appendLine("جمع: " + money(inv.subtotal))
         if (inv.discount > 0) sb.appendLine("تخفیف: " + money(inv.discount))
         sb.appendLine("مبلغ نهایی: " + money(inv.total))
-        sb.appendLine("پرداخت‌شده: " + money(inv.paid) + " (" + inv.method + ")")
-        if (inv.paid < inv.total) sb.appendLine("باقی‌مانده: " + money(inv.total - inv.paid))
+        when {
+            inv.paid <= 0 -> {
+                sb.appendLine("وضعیت: پرداخت‌نشده")
+                sb.appendLine("مبلغ قابل پرداخت: " + money(inv.total))
+            }
+            inv.paid < inv.total -> {
+                sb.appendLine("وضعیت: پرداخت ناقص")
+                sb.appendLine("پرداخت‌شده: " + money(inv.paid) + " (" + inv.method + ")")
+                sb.appendLine("باقی‌مانده: " + money(inv.total - inv.paid))
+            }
+            else -> {
+                sb.appendLine("وضعیت: پرداخت‌شده")
+                sb.appendLine("پرداخت‌شده: " + money(inv.paid) + " (" + inv.method + ")")
+            }
+        }
         if (inv.note.isNotBlank()) sb.appendLine("توضیح: " + inv.note)
+
+        // بدهی‌های قبلی مشتری (به‌جز بدهی همین فاکتور)
+        val cid = inv.customerId
+        if (cid != null) {
+            val own = "فاکتور شماره " + id.toString().fa()
+            val prev = db.debts().openFor(cid).filter { it.reason != own }
+            if (prev.isNotEmpty()) {
+                sb.appendLine("────────────")
+                sb.appendLine("بدهی‌های قبلی:")
+                prev.forEach { d ->
+                    val invId = if (d.reason.startsWith("فاکتور شماره"))
+                        d.reason.removePrefix("فاکتور شماره").trim().normDigits().toLongOrNull() else null
+                    val what = if (invId != null) {
+                        val its = db.invoices().items(invId)
+                        if (its.isNotEmpty()) its.joinToString("، ") { "${it.serviceName} × ${it.qty.toString().fa()}" }
+                        else d.reason
+                    } else d.reason.ifBlank { "بدهی" }
+                    sb.appendLine("• ${formatDateTime(d.createdAt)} — $what: ${money(d.amount - d.paid)}")
+                }
+                val prevTotal = prev.sumOf { it.amount - it.paid }
+                sb.appendLine("جمع بدهی‌های قبلی: " + money(prevTotal))
+                sb.appendLine("مجموع قابل پرداخت (با این فاکتور): " + money(prevTotal + (inv.total - inv.paid)))
+            }
+        }
         onText(sb.toString())
     }
 
